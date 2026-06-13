@@ -6,4 +6,5 @@ export type Entry = {
   duration: number;
   createdAt: number;
   synced: boolean;
+  title?: string;
 };

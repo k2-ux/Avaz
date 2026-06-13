@@ -3,143 +3,76 @@ import RNFS from 'react-native-fs';
 import { Buffer } from 'buffer';
 import { storageService } from './storageService';
 import { uploadAudio } from './s3Service';
+import { useSyncStore } from '../store/syncStore';
+import { useEntryStore } from '../store/entryStore';
 
-async function ensureCredentials() {
-  console.log('====================================');
-  console.log('SYNC DEBUG: Checking AWS credentials');
-
-  for (let i = 0; i < 10; i++) {
-    console.log(`Credential attempt: ${i + 1}/10`);
-
+// Polls for valid Cognito credentials — Amplify sometimes takes a few seconds
+// after login before the Identity Pool has issued temporary AWS credentials.
+async function waitForCredentials() {
+  for (let attempt = 0; attempt < 10; attempt++) {
     try {
       const session = await fetchAuthSession();
-
-      console.log('SESSION RAW:', session);
-
-      if (session.tokens) {
-        console.log('Auth tokens present');
-      } else {
-        console.log('No auth tokens yet');
-      }
-
-      if (session.credentials) {
-        console.log('AWS credentials received');
-      } else {
-        console.log('AWS credentials missing');
-      }
-
-      if (session.identityId) {
-        console.log('Identity ID:', session.identityId);
-      } else {
-        console.log('Identity ID missing');
-      }
-
-      if (session.credentials && session.identityId) {
-        console.log('AWS credentials READY');
-        console.log('====================================');
-        return session;
-      }
-    } catch (err) {
-      console.log('Credential fetch error:', err);
+      if (session.credentials && session.identityId) return;
+    } catch {
+      // not ready yet
     }
-
-    console.log('Waiting 1 second before retry...');
-    await new Promise(resolve => setTimeout(() => resolve(undefined), 1000));
+    await new Promise(resolve => setTimeout(resolve, 1000));
   }
-
-  console.log('====================================');
-  console.log('FAILED: Unable to obtain AWS credentials');
-  console.log('====================================');
-
-  throw new Error('Unable to obtain AWS credentials');
+  throw new Error('AWS credentials unavailable after 10 attempts');
 }
 
 export async function syncEntries() {
-  console.log('====================================');
-  console.log('SYNC STARTED');
+  const { status, begin, complete } = useSyncStore.getState();
+
+  // Concurrency guard — a sync run is already in progress
+  if (status === 'syncing') return;
 
   const entries = storageService.getEntries();
-
-  console.log('Total entries in storage:', entries.length);
-
   const unsynced = entries.filter(e => !e.synced);
 
-  console.log('Unsynced entries count:', unsynced.length);
-
   if (unsynced.length === 0) {
-    console.log('Nothing to upload, exiting sync');
-    console.log('====================================');
+    complete(0);
     return;
   }
 
-  let session;
+  begin(unsynced.length);
 
   try {
-    session = await ensureCredentials();
+    await waitForCredentials();
   } catch (err) {
-    console.log('Credential acquisition failed. Sync aborted.');
-    console.log(err);
+    console.error('Sync aborted — credentials unavailable:', err);
+    complete(unsynced.length);
     return;
   }
 
-  console.log('Using identityId:', session.identityId);
+  let failedCount = 0;
 
   for (const entry of unsynced) {
-    console.log('------------------------------------');
-    console.log('Processing entry:', entry.id);
-
     try {
-      if (!entry.audioPath) {
-        console.log('Entry missing audioPath, skipping');
-        continue;
-      }
+      if (!entry.audioPath) continue;
 
       const cleanPath = entry.audioPath.replace('file://', '');
-
-      console.log('Audio file path:', cleanPath);
-
-      const exists = await RNFS.exists(cleanPath);
-
-      if (!exists) {
-        console.log('File does not exist, skipping entry');
-        continue;
-      }
-
-      console.log('Reading audio file...');
+      if (!(await RNFS.exists(cleanPath))) continue;
 
       const base64 = await RNFS.readFile(cleanPath, 'base64');
-
-      console.log('File read successful, converting buffer');
-
       const buffer = Buffer.from(base64, 'base64');
-
-      console.log('Uploading to S3...');
-
-      const key = await uploadAudio(buffer, `${entry.id}.m4a`);
-
-      console.log('Upload success, S3 key:', key);
+      const key = await uploadAudio(buffer, `${entry.id}.m4a`, entry.title || '');
 
       entry.synced = true;
       entry.audioUrl = key;
-
-      console.log('Deleting local file...');
+      entry.audioPath = '';
 
       await RNFS.unlink(cleanPath);
-
-      console.log('Local file deleted');
     } catch (err) {
-      console.log('Upload failed for entry:', entry.id);
-      console.log('Error details:', err);
+      console.error(`Failed to upload entry ${entry.id}:`, err);
+      failedCount++;
     }
   }
 
-  try {
-    storageService.saveEntries(entries);
-    console.log('Entries saved to local storage');
-  } catch (err) {
-    console.log('Failed saving entries:', err);
-  }
+  storageService.saveEntries(entries);
 
-  console.log('SYNC COMPLETE');
-  console.log('====================================');
+  // Reflect the updated sync state in the Zustand entry store
+  useEntryStore.getState().loadEntries();
+
+  complete(failedCount);
 }

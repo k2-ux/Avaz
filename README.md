@@ -1,240 +1,142 @@
-# Avaz — Cloud-Synced Voice Diary (React Native + AWS)
+# Avaz — Voice Diary
 
-Avaz is a cross-platform mobile voice diary that allows users to record personal audio entries and automatically synchronize them to the cloud. The application demonstrates a production-style mobile architecture combining React Native with AWS Cognito authentication and Amazon S3 storage.
-
-The project focuses on offline-first design, secure user authentication, and cloud synchronization. Audio entries are recorded locally, uploaded to S3 when the user is authenticated, and streamed from the cloud when needed.
+A cloud-synced voice diary for Android and iOS. Built to demonstrate production-grade mobile architecture: offline-first local persistence, AWS Cognito authentication, S3 file upload with per-user IAM scoping, real-time sync state, and a fully typed Zustand state layer.
 
 ---
 
-## Overview
+## Technical Highlights
 
-Avaz is designed as a personal audio journal. Users can:
-
-- Record voice entries
-- View a timeline of previous recordings
-- Automatically sync recordings to the cloud
-- Stream recordings directly from S3 after upload
-
-The app supports offline recording and automatically uploads entries once the user logs in.
-
----
-
-## Key Features
-
-### Secure Authentication
-
-User authentication is handled using AWS Cognito. Each user receives a unique identity that is mapped to AWS credentials through Cognito Identity Pools.
-
-### Offline-First Recording
-
-Audio entries are first stored locally on the device. This ensures recordings work even without network connectivity.
-
-### Automatic Cloud Sync
-
-Once the user logs in, the app detects unsynced entries and uploads them to Amazon S3.
-
-### Per-User Cloud Storage
-
-Each user’s recordings are stored in an isolated S3 folder based on their Cognito identity ID.
-
-### Streaming Playback
-
-After upload, recordings are streamed from S3 using signed URLs instead of local storage.
+- **Offline-first** — recordings are saved locally the moment you stop speaking, with no network dependency. Entries queue for upload and sync automatically when connectivity is restored.
+- **AWS Amplify + Cognito** — full auth lifecycle (sign-up, login, session restore, logout) via Cognito User Pool. Temporary IAM credentials from the Identity Pool scope each user's S3 access to their own prefix.
+- **S3 audio upload with metadata** — audio files upload as binary via `@aws-sdk/client-s3` `PutObjectCommand`. Entry titles are stored as S3 object metadata (`x-amz-meta-title`) and updated in-place via `CopyObjectCommand` when renamed — no re-upload needed.
+- **MMKV local persistence** — entry metadata is serialised to a single MMKV key (`"entries"`) for sub-millisecond reads on the JS thread. Audio files live in `DocumentDirectoryPath` as `.m4a` files, cleaned up after successful sync.
+- **Sync state machine** — a dedicated `syncStore` drives the UI: `idle → syncing → idle | error`. Includes a concurrency guard (skips if already syncing), per-entry failure isolation, and a `lastSyncedAt` timestamp.
+- **Network-aware auto-sync** — `@react-native-community/netinfo` watches connectivity. When the device transitions from offline to online, `syncEntries()` fires automatically.
+- **Typed throughout** — zero `any` in store or service layers. Auth state uses `AuthUser` from `aws-amplify/auth`. Cognito error codes are mapped to user-readable messages in the auth screens.
 
 ---
 
 ## Architecture
 
-The system follows a modern mobile cloud architecture.
-
 ```
-React Native App
-       │
-       ▼
-AWS Cognito (User Authentication)
-       │
-       ▼
-Cognito Identity Pool
-       │
-       ▼
-Temporary AWS Credentials
-       │
-       ▼
-Amazon S3 (Audio Storage)
+┌─────────────────────────────────────────────────────────────┐
+│                         SCREENS                             │
+│  Login  Signup  Home  Record  Preview                       │
+└────────────────────┬────────────────────────────────────────┘
+                     │ subscribe / dispatch
+                     ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    ZUSTAND STORES                           │
+│  authStore · entryStore · syncStore · recordingStore        │
+│                                      · playerStore          │
+└────┬──────────────┬──────────────────┬──────────────────────┘
+     │              │                  │
+     ▼              ▼                  ▼
+┌─────────┐  ┌───────────┐  ┌───────────────────────────────┐
+│  Auth   │  │   Local   │  │          Cloud Sync            │
+│ Service │  │ Persist.  │  │  syncService · s3Service       │
+│Cognito  │  │MMKV + RNFS│  │  AWS S3 · Amplify Auth        │
+└─────────┘  └───────────┘  └───────────────────────────────┘
 ```
 
-Workflow:
-
-1. User records audio
-2. Audio saved locally on device
-3. User logs in via Cognito
-4. App obtains temporary AWS credentials
-5. Unsynced recordings upload to S3
-6. Local file is removed
-7. Playback streams from S3 using signed URLs
+**Data lifecycle:**
+1. Record → `.m4a` file written to `DocumentDirectoryPath` via RNFS
+2. Save → entry metadata (`synced: false`) persisted to MMKV
+3. Sync → file read as base64, uploaded to `s3://{bucket}/users/{identityId}/{entryId}.m4a`, local file deleted, MMKV updated (`synced: true`, `audioUrl: s3Key`)
+4. Play (synced) → Amplify generates a signed URL → native player streams from S3
+5. Rename → MMKV updated immediately; if synced, `CopyObjectCommand` updates `x-amz-meta-title` in the background
 
 ---
 
-## Technology Stack
+## Key Architectural Decisions
 
-Frontend
+### 1. Offline-first with optimistic local writes
+Entries are written to MMKV and rendered in the UI before any network activity begins. The sync layer is fully decoupled — it reads from MMKV independently and never blocks user interactions.
 
-- React Native
-- TypeScript
-- Zustand (state management)
-- React Navigation
-- React Native Reanimated
+### 2. Sync state machine (`syncStore`)
+Rather than inferring sync status from entry fields, a dedicated store owns the sync lifecycle. `begin(pendingCount)` → per-entry upload → `complete(failedCount)`. The UI subscribes to a single source of truth for sync status, pending count, failure count, and last-synced timestamp.
 
-Audio
+### 3. Concurrency guard
+`syncEntries()` checks `syncStore.status === 'syncing'` before doing any work. Multiple callers (App.tsx on startup, authStore on login, NetInfo on reconnect) can call `syncEntries()` without triggering parallel uploads or MMKV race conditions.
 
-- Nitro Sound / MediaPlayer integration
-- Local file system storage via react-native-fs
+### 4. Per-user S3 isolation via Identity Pool
+The Cognito Identity Pool issues temporary AWS credentials scoped to the caller's `identityId`. S3 objects are written to `users/{identityId}/` — no additional server-side logic needed to enforce data isolation between users.
 
-Backend (AWS)
+### 5. S3 object metadata for titles
+Audio file identity is the immutable `entryId`. The human-readable title is stored as S3 object metadata (`x-amz-meta-title`). Renaming issues a `CopyObjectCommand` with `MetadataDirective: REPLACE` — same S3 key, no file re-upload, no duplication.
 
-- AWS Cognito User Pools (authentication)
-- Cognito Identity Pools (temporary AWS credentials)
-- Amazon S3 (audio storage)
+### 6. Cross-store reset on logout
+`authStore.logout()` resets `entryStore`, `playerStore`, `recordingStore`, and `syncStore` via `require()` to avoid circular import chains. No entry or playback state leaks between user sessions.
 
-Libraries
+### 7. Entry store rehydration after sync
+After `syncService` writes updated entries to MMKV, it immediately calls `useEntryStore.getState().loadEntries()`. The HomeScreen reflects `synced: true` without requiring a navigation event or manual refresh.
 
-- aws-amplify
-- react-native-get-random-values
-- web-streams-polyfill
-- buffer
+---
+
+## Tech Stack
+
+| Concern | Library | Version |
+|---|---|---|
+| Framework | React Native | 0.84.0 |
+| Language | TypeScript | 5.8.3 |
+| State | Zustand | 5.0.11 |
+| Navigation | React Navigation Native Stack | 7 |
+| Authentication | AWS Amplify + Cognito | 6.16.2 |
+| Cloud Storage | AWS SDK S3 Client | 3.1005.0 |
+| Local Metadata | react-native-mmkv | 3.3.3 |
+| Local Files | react-native-fs | 2.18.0 |
+| Audio | react-native-nitro-sound (Nitro Modules) | 0.2.9 |
+| Animations | React Native Reanimated | 4.2.0 |
+| Network State | @react-native-community/netinfo | 12.0.1 |
+| Env Config | react-native-config | 1.6.1 |
+| Gestures | React Native Gesture Handler | 2.29.1 |
+
+---
+
+## AWS Resources
+
+| Resource | Purpose |
+|---|---|
+| Cognito User Pool | User identity — email/password auth |
+| Cognito Identity Pool | Issues temporary IAM credentials post-login |
+| S3 Bucket | Stores audio files at `users/{identityId}/{entryId}.m4a` |
+
+IAM policy on the Identity Pool's authenticated role allows `s3:PutObject`, `s3:GetObject`, and `s3:CopyObject` scoped to `users/${cognito-identity.amazonaws.com:sub}/*` only.
+
+---
+
+## Setup
+
+1. **Clone and install**
+   ```bash
+   npm install
+   ```
+
+2. **Create your `.env` file** (see `.env.example` for all required keys)
+   ```bash
+   cp .env.example .env
+   ```
+
+3. **Run on Android**
+   ```bash
+   npx react-native run-android
+   ```
+
+Environment variables are injected at build time via `react-native-config` and the `dotenv.gradle` plugin — never committed to source control.
 
 ---
 
 ## Project Structure
 
 ```
-src
- ├─ navigation
- │   └─ AppNavigator.tsx
- │
- ├─ screens
- │   ├─ LoginScreen.tsx
- │   ├─ SignupScreen.tsx
- │   ├─ HomeScreen.tsx
- │   ├─ RecordScreen.tsx
- │   └─ PreviewScreen.tsx
- │
- ├─ services
- │   ├─ amplify.ts
- │   ├─ authService.ts
- │   ├─ s3Service.ts
- │   └─ syncService.ts
- │
- ├─ store
- │   ├─ authStore.ts
- │   ├─ entryStore.ts
- │   └─ playerStore.ts
- │
- ├─ models
- │   └─ Entry.ts
- │
- └─ utils
-     └─ time.ts
+src/
+├── models/          Entry type definition
+├── navigation/      AppNavigator — auth vs app stack switching
+├── screens/         Login · Signup · Home · Record · Preview
+├── services/        amplify · authService · audioService
+│                    storageService · syncService · s3Service
+├── store/           authStore · entryStore · syncStore
+│                    recordingStore · playerStore
+├── types/           react-native-config type declarations
+└── utils/           time formatting helpers
 ```
-
----
-
-## Synchronization System
-
-The synchronization logic ensures that local recordings are uploaded once authentication and AWS credentials are available.
-
-Process:
-
-1. App starts
-2. Authentication state is checked
-3. Unsynced entries are identified
-4. AWS credentials are obtained
-5. Audio files are uploaded to S3
-6. Local files are deleted after successful upload
-
-Example S3 path:
-
-```
-users/{identityId}/{entryId}.m4a
-```
-
----
-
-## Security Model
-
-Security is handled using AWS Identity and Access Management (IAM).
-
-Each authenticated user receives temporary credentials with permissions limited to:
-
-```
-s3:PutObject
-s3:GetObject
-s3:DeleteObject
-```
-
-Access is restricted to their own storage path.
-
----
-
-## Running the Project
-
-### 1 Install Dependencies
-
-```
-npm install
-```
-
-### 2 Start Metro
-
-```
-npx react-native start
-```
-
-### 3 Run Android
-
-```
-npx react-native run-android
-```
-
----
-
-## Environment Requirements
-
-- Node.js
-- React Native CLI
-- Android Studio / Android Emulator
-- AWS Account
-- Amplify CLI
-
----
-
-## Future Improvements
-
-Potential enhancements for the project include:
-
-- DynamoDB metadata storage for entries
-- Multi-device synchronization
-- Waveform visualization
-- Audio tagging and search
-- Background upload service
-- End-to-end encryption
-
----
-
-## Learning Goals
-
-This project demonstrates:
-
-- React Native mobile architecture
-- Offline-first application design
-- Cloud authentication with AWS Cognito
-- Secure file uploads to Amazon S3
-- Temporary AWS credentials using identity pools
-- Mobile cloud synchronization patterns
-
----
-
-## Author
-
-Kamal Khastagir
-React Native Developer

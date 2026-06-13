@@ -1,12 +1,12 @@
 import { Amplify } from 'aws-amplify';
-import config from '../amplifyconfiguration.json';
+import Config from 'react-native-config';
 
 Amplify.configure({
   Auth: {
     Cognito: {
-      userPoolId: config.aws_user_pools_id,
-      userPoolClientId: config.aws_user_pools_web_client_id,
-      identityPoolId: config.aws_cognito_identity_pool_id,
+      userPoolId: Config.COGNITO_USER_POOL_ID,
+      userPoolClientId: Config.COGNITO_USER_POOL_CLIENT_ID,
+      identityPoolId: Config.COGNITO_IDENTITY_POOL_ID,
       loginWith: {
         email: true,
       },
@@ -14,8 +14,8 @@ Amplify.configure({
   },
   Storage: {
     S3: {
-      bucket: config.aws_user_files_s3_bucket,
-      region: config.aws_user_files_s3_bucket_region,
+      bucket: Config.S3_BUCKET,
+      region: Config.S3_REGION,
     },
   },
 });

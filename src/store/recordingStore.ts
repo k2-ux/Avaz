@@ -24,7 +24,7 @@ type RecordingState = {
   resumeRecording: () => Promise<void>;
 };
 
-export const useRecordingStore = create<RecordingState>(set => ({
+export const useRecordingStore = create<RecordingState>((set, get) => ({
   isRecording: false,
   isPaused: false,
   recordingTime: 0,
@@ -36,6 +36,15 @@ export const useRecordingStore = create<RecordingState>(set => ({
     if (!allowed) {
       console.log('Microphone permission denied');
       return;
+    }
+
+    // Clean up a previous unsaved recording file if one exists
+    const prev = get().audioPath;
+    if (prev) {
+      const cleanPrev = prev.replace('file://', '');
+      RNFS.exists(cleanPrev)
+        .then(exists => exists && RNFS.unlink(cleanPrev))
+        .catch(err => console.log('Failed to delete previous recording:', err));
     }
 
     const path = `${RNFS.DocumentDirectoryPath}/avaz_${Date.now()}.m4a`;

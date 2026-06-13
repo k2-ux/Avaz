@@ -6,200 +6,238 @@ import {
   StyleSheet,
   KeyboardAvoidingView,
   Platform,
-  TouchableOpacity, // changed from 'react-native-gesture-handler'
+  TouchableOpacity,
+  ActivityIndicator,
+  StatusBar,
 } from 'react-native';
-import Animated, { FadeInDown, FadeInUp } from 'react-native-reanimated';
-import LinearGradient from 'react-native-linear-gradient';
+import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { authService } from '../services/authService';
 
-const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
+const C = {
+  bg: '#09090f',
+  surface: '#111118',
+  border: 'rgba(255,255,255,0.07)',
+  borderError: 'rgba(244,63,94,0.4)',
+  text: '#ededf0',
+  muted: '#4a4a62',
+  accent: '#6366f1',
+  danger: '#f43f5e',
+};
+
+function parseError(err: unknown): string {
+  if (!(err instanceof Error)) return 'Something went wrong. Please try again.';
+  switch ((err as any).name) {
+    case 'UsernameExistsException':
+      return 'An account with this email already exists.';
+    case 'InvalidPasswordException':
+      return 'Password must be 8+ characters and include uppercase, lowercase, a number, and a symbol.';
+    case 'InvalidParameterException':
+      return err.message.includes('password')
+        ? 'Password must be 8+ characters and include uppercase, lowercase, a number, and a symbol.'
+        : 'Please enter a valid email address.';
+    case 'NetworkError':
+      return 'No internet connection. Please try again.';
+    default:
+      return err.message || 'Something went wrong. Please try again.';
+  }
+}
 
 export default function SignupScreen({ navigation }: any) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const insets = useSafeAreaInsets();
 
-  const signup = async () => {
+  const handleSignup = async () => {
+    if (!email.trim() || !password) {
+      setError('Please enter your email and password.');
+      return;
+    }
+    if (password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    setError('');
+    setLoading(true);
     try {
-      await authService.signup(email, password);
+      await authService.signup(email.trim(), password);
       navigation.replace('Login');
     } catch (e) {
-      console.log(e);
+      setError(parseError(e));
+    } finally {
+      setLoading(false);
     }
   };
 
   return (
-    <LinearGradient
-      colors={['#0f0c1f', '#1b1a2e', '#23233a']}
-      style={styles.container}
-    >
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <StatusBar barStyle="light-content" backgroundColor={C.bg} />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.keyboardView}
+        style={styles.inner}
       >
-        {/* Animated Title */}
-        <Animated.View
-          entering={FadeInUp.delay(200).springify()}
-          style={styles.titleContainer}
-        >
-          <Text style={styles.title}>Create Account</Text>
-          <Text style={styles.subtitle}>Sign up to get started</Text>
+        <Animated.View entering={FadeIn.delay(80)} style={styles.brand}>
+          <Text style={styles.wordmark}>AVAZ</Text>
+          <Text style={styles.tagline}>your voice, preserved</Text>
         </Animated.View>
 
-        {/* Animated Form Card */}
-        <Animated.View
-          entering={FadeInDown.delay(400).springify()}
-          style={styles.card}
-        >
-          <LinearGradient
-            colors={['#1e1e2f', '#2a2a40']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.cardGradient}
+        <Animated.View entering={FadeInDown.delay(220)} style={styles.form}>
+          <Text style={styles.title}>Create account</Text>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>EMAIL</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="you@example.com"
+              placeholderTextColor={C.muted}
+              value={email}
+              onChangeText={v => { setEmail(v); setError(''); }}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>PASSWORD</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="min. 8 characters"
+              placeholderTextColor={C.muted}
+              secureTextEntry
+              value={password}
+              onChangeText={v => { setPassword(v); setError(''); }}
+            />
+          </View>
+
+          {error ? (
+            <Animated.View entering={FadeIn} style={styles.errorBox}>
+              <Text style={styles.errorText}>{error}</Text>
+            </Animated.View>
+          ) : null}
+
+          <TouchableOpacity
+            style={[styles.primaryBtn, loading && styles.primaryBtnDisabled]}
+            onPress={handleSignup}
+            activeOpacity={0.82}
+            disabled={loading}
           >
-            <View style={styles.inputContainer}>
-              <Text style={styles.inputLabel}>Email</Text>
-              <TextInput
-                placeholder="your@email.com"
-                placeholderTextColor="#888"
-                value={email}
-                onChangeText={setEmail}
-                style={styles.input}
-                keyboardType="email-address"
-                autoCapitalize="none"
-              />
-            </View>
+            {loading ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text style={styles.primaryBtnText}>Create account</Text>
+            )}
+          </TouchableOpacity>
+        </Animated.View>
 
-            <View style={styles.inputContainer}>
-              <Text style={styles.inputLabel}>Password</Text>
-              <TextInput
-                placeholder="••••••••"
-                placeholderTextColor="#888"
-                secureTextEntry
-                value={password}
-                onChangeText={setPassword}
-                style={styles.input}
-              />
-            </View>
-
-            {/* Signup Button */}
-            <AnimatedTouchable
-              onPress={signup}
-              activeOpacity={0.8}
-              style={styles.signupButton}
-            >
-              <LinearGradient
-                colors={['#7f5af0', '#6c4fd1']}
-                style={styles.signupButtonGradient}
-              >
-                <Text style={styles.signupButtonText}>Create Account</Text>
-              </LinearGradient>
-            </AnimatedTouchable>
-
-            {/* Login Link */}
-            <TouchableOpacity
-              onPress={() => navigation.navigate('Login')}
-              style={styles.loginLink}
-            >
-              <Text style={styles.loginText}>
-                Already have an account?{' '}
-                <Text style={styles.loginTextBold}>Log In</Text>
-              </Text>
-            </TouchableOpacity>
-          </LinearGradient>
+        <Animated.View entering={FadeIn.delay(380)} style={styles.footer}>
+          <Text style={styles.footerText}>Already have an account?  </Text>
+          <TouchableOpacity onPress={() => navigation.navigate('Login')}>
+            <Text style={styles.footerLink}>Sign in</Text>
+          </TouchableOpacity>
         </Animated.View>
       </KeyboardAvoidingView>
-    </LinearGradient>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+    backgroundColor: C.bg,
   },
-  keyboardView: {
+  inner: {
     flex: 1,
+    paddingHorizontal: 28,
     justifyContent: 'center',
-    paddingHorizontal: 20,
   },
-  titleContainer: {
-    marginBottom: 40,
-    alignItems: 'center',
+  brand: {
+    marginBottom: 52,
+  },
+  wordmark: {
+    fontSize: 26,
+    fontWeight: '700',
+    color: C.text,
+    letterSpacing: 7,
+  },
+  tagline: {
+    fontSize: 13,
+    color: C.muted,
+    marginTop: 5,
+    letterSpacing: 0.3,
   },
   title: {
-    fontSize: 36,
-    fontWeight: 'bold',
-    color: '#fff',
-    textShadowColor: 'rgba(0,0,0,0.3)',
-    textShadowOffset: { width: 0, height: 2 },
-    textShadowRadius: 4,
-  },
-  subtitle: {
-    fontSize: 16,
-    color: '#aaa',
-    marginTop: 8,
-  },
-  card: {
-    borderRadius: 24,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.3,
-    shadowRadius: 20,
-    elevation: 10,
-  },
-  cardGradient: {
-    padding: 24,
-  },
-  inputContainer: {
-    marginBottom: 20,
-  },
-  inputLabel: {
-    color: '#ddd',
-    fontSize: 14,
+    fontSize: 24,
     fontWeight: '600',
+    color: C.text,
+    marginBottom: 28,
+  },
+  form: {},
+  field: {
+    marginBottom: 18,
+  },
+  label: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: C.muted,
+    letterSpacing: 1.2,
     marginBottom: 8,
-    marginLeft: 4,
   },
   input: {
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 16,
-    padding: 16,
-    color: '#fff',
-    fontSize: 16,
+    backgroundColor: C.surface,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
+    borderColor: C.border,
+    borderRadius: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontSize: 15,
+    color: C.text,
   },
-  signupButton: {
-    marginTop: 10,
-    borderRadius: 30,
-    overflow: 'hidden',
-    shadowColor: '#7f5af0',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.5,
-    shadowRadius: 10,
-    elevation: 5,
+  errorBox: {
+    backgroundColor: 'rgba(244,63,94,0.08)',
+    borderWidth: 1,
+    borderColor: C.borderError,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 14,
   },
-  signupButtonGradient: {
-    paddingVertical: 16,
+  errorText: {
+    fontSize: 13,
+    color: C.danger,
+    lineHeight: 18,
+  },
+  primaryBtn: {
+    backgroundColor: C.accent,
+    borderRadius: 12,
+    paddingVertical: 15,
     alignItems: 'center',
-    justifyContent: 'center',
+    marginTop: 4,
   },
-  signupButtonText: {
+  primaryBtnDisabled: {
+    opacity: 0.6,
+  },
+  primaryBtnText: {
     color: '#fff',
-    fontSize: 18,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
+    letterSpacing: 0.2,
   },
-  loginLink: {
-    marginTop: 20,
-    alignItems: 'center',
+  footer: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 36,
   },
-  loginText: {
-    color: '#aaa',
+  footerText: {
+    color: C.muted,
     fontSize: 14,
   },
-  loginTextBold: {
-    color: '#7f5af0',
-    fontWeight: '700',
+  footerLink: {
+    color: C.accent,
+    fontSize: 14,
+    fontWeight: '500',
   },
 });
